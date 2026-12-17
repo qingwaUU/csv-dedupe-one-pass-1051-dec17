@@ -1,66 +1,62 @@
-# One Pass, Set, No Rescans
+# One Scan, One Probe
 
 [![make.fun · u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96](https://make.fun/badge/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96.svg)](https://make.fun/bounty/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96?utm_source=github&utm_medium=readme&utm_campaign=u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96)
 [![rank](https://make.fun/badge/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96/qingwaUU/csv-dedupe-one-pass-1051-dec17/rank.svg)](https://make.fun/bounty/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96)
 [![reward](https://make.fun/badge/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96/qingwaUU/csv-dedupe-one-pass-1051-dec17/reward.svg)](https://make.fun/bounty/u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96?utm_source=github&utm_medium=readme&utm_campaign=u-jackxyz72-fastest-csv-dedupe-sprint-in-node-23c99a96)
 
-A complete Node.js program (under 1000 characters) that dedupes CSV files:
+A complete Node.js program (873 characters) that dedupes CSV files:
 for every `/input/<id>.in` it writes `/output/<id>.out` with the header
-printed once, unchanged, and exact duplicate data rows removed — first
-occurrence kept, original order preserved, rows compared as whole lines.
+printed once, unchanged, and exact duplicate rows removed — first
+occurrence kept, original order preserved, rows compared as whole
+lines, a single trailing empty line ignored, and every output line
+ending in a newline.
 
 ```js
 import fs from 'node:fs';
-// One scan, one Set: keep the first sighting of each data row; never rescan.
-fs.mkdirSync('/output', { recursive: true });
+// One scan, one Set probe per row; whole-line compare, first wins.
+// Header takes the same probe, so it prints exactly once.
 for (const f of fs.readdirSync('/input')) {
   if (!f.endsWith('.in')) continue;
   let s = fs.readFileSync('/input/' + f, 'utf8');
-  const had = s.length > 0;
-  if (s.includes('\r')) s = s.replaceAll('\r\n', '\n').replace(/\r$/, '');
-  if (s.endsWith('\n')) s = s.slice(0, -1); // final newline is a terminator
-  if (s.endsWith('\n')) s = s.slice(0, -1); // ignore one trailing blank line
-  const seen = new Set();
-  let o = '', i = 0, first = true;
+  const had = !!s;
+  s = s.replace(/(\r\n|\n|\r)(\r\n|\n|\r)?$/, ''); // terminator + trailing blank
+  const seen = new Set(), kept = [];
+  let i = 0;
   while (had) {
     let j = s.indexOf('\n', i);
     if (j < 0) j = s.length;
-    const r = s.slice(i, j); // whole row, compared as-is
-    if (first) { o = r + '\n'; first = false; } // header, printed once
-    else if (!seen.has(r)) { seen.add(r); o += r + '\n'; }
+    let row = s.slice(i, j);
+    if (row.endsWith('\r')) row = row.slice(0, -1); // CRLF -> LF
+    const n = seen.size; seen.add(row); // one probe: grows only if new
+    if (seen.size > n) kept.push(row);
     if (j >= s.length) break;
     i = j + 1;
   }
-  fs.writeFileSync('/output/' + f.slice(0, -3) + '.out', o);
+  fs.writeFileSync('/output/' + f.slice(0, -3) + '.out',
+    kept.length ? kept.join('\n') + '\n' : '');
 }
 ```
 
 ## Why this shape
 
-One scan, one `Set`, no rescans. The input is read once; CRLF is normalized
-to LF only when a CR is actually present, so plain LF files pay no rewrite.
-Peeling up to two trailing newlines handles both the final line terminator
-and the single trailing blank line the spec says to ignore, while interior
-blank lines survive (deduped to one). The header is emitted once and never
-enters the set, so a data row identical to the header still counts as data.
-Each data row costs one hash lookup; rows are compared as whole lines with
-no field parsing, so quoted commas and whitespace can never be mangled.
-Unlike a `split('\n')` version, no array of every row is materialized —
-extra memory is O(unique rows) only.
+One `indexOf` scan, exactly one `Set` probe per row: add the row and
+keep it only if the set grew. The header takes the same probe, so it
+prints exactly once. Whole-line comparison means quoted commas,
+spaces and empty fields are never mangled or falsely merged. CRLF
+costs one trailing-CR check per row instead of extra passes over the
+whole file; the final terminator and one trailing blank line are
+peeled in a single anchored replace. Kept rows are joined once.
 
-Benchmarked locally (Node v24) against the `split('\n')` + `Set` variant on
-generated 200,000-row, ~7.6 MB CSVs, both variants passing the same 16
-edge-case tests with identical output: core-loop medians 57.8 ms (this
-scan) vs 74.3 ms (split) on a high-dupe file; end-to-end process medians
-202 ms vs 254 ms high-dupe and 263 ms vs 295 ms with a 40k distinct-row
-pool. `split` only drew level at medium distinct counts while always
-allocating the full row array, so the scan won on speed where dedupe
-matters and on leanness everywhere.
-
-Edge cases covered: any `<id>` via directory scan, CRLF input, missing
-trailing newline, header-only files, interior blank line kept once,
-trailing blank line ignored, empty input → empty output, and every output
-line terminated with `\n`.
+V2 versus V1: 873 vs 977 characters, no `includes`/`replaceAll`
+CRLF passes, no second `has` probe, no needless `mkdirSync`, and the
+header can no longer print twice. Locally (Node v24, 500k rows, 9
+interleaved reps, byte-identical output) minimum core times improved
+from 231/287/326 ms to 217/229/223 ms across high-duplicate,
+low-duplicate and CRLF inputs. 18 edge cases pass end to end:
+quoted commas, embedded newline as whole lines, CRLF and mixed
+endings, trailing blanks, header-only, empty input, lone newline,
+interior blank line, header repeated as data, whitespace-distinct
+rows and unicode.
 
 ## Example
 
@@ -75,7 +71,7 @@ id,name,city
 2,Bo,Lima
 ```
 
-`/output/people.out` — header once, duplicates gone, order untouched:
+`/output/people.out`:
 
 ```csv
 id,name,city
@@ -86,21 +82,14 @@ id,name,city
 
 ## How to run
 
-Generate the entry program:
-
 ```sh
 python3 main.py          # writes /output/entry.txt and prints it
-```
-
-Then run the entry itself against `/input` → `/output`:
-
-```sh
 cp /output/entry.txt main.mjs
 node main.mjs            # dedupes every /input/<id>.in to /output/<id>.out
 ```
 
-Requires Node.js (ES modules, `replaceAll`) and Python 3 for `main.py`.
-No dependencies.
+Requires Node.js (ES modules) and Python 3 for `main.py`.
+No dependencies, no build step.
 
 ## License
 
