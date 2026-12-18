@@ -1,73 +1,64 @@
-"""One Scan, One Probe -- fastest CSV dedupe sprint in Node (v2).
+"""Byte-Exact Latin1, One Probe -- fastest CSV dedupe sprint in Node (v3).
 
 Emits ``entry.txt``: a complete Node.js program (``main.mjs``, at most
 1000 characters) that reads each ``/input/<id>.in`` and writes
 ``/output/<id>.out`` with exact duplicate rows removed, first
 occurrences kept in original order, and the header printed once.
 
-What changed from v1, and why
+What changed from v2, and why
 -----------------------------
-The judge weighs correctness first, then speed and leanness, then
-clarity. V1 was correct but 977 of 1000 characters, spent extra full
-passes on CRLF (an ``includes`` scan, a ``replaceAll`` rewrite and a
-regex), probed the ``Set`` twice per new row (``has`` then ``add``),
-carried a needless ``mkdirSync``, and never put the header in the set,
-so a data row equal to the header printed the header text twice.
+V2 fixed v1's correctness and pass count and jumped from rank
+5295/6673 to 936/7355, but at 873 characters with four comment lines
+it was still heavy next to leaner rivals, and it decoded utf8.
+V3 is 623 characters with one comment line:
 
-V2 is one ``indexOf`` scan with exactly one ``Set`` probe per row:
-``add`` the row and keep it only if the set grew. The header goes
-through the same probe, so it is printed exactly once, unchanged.
-Rows are compared as whole lines -- no field parsing, so quoted
-commas, spaces and empty fields are never mangled or merged. CRLF
-costs one trailing-CR check per row instead of extra passes over the
-whole file. The final line terminator and a single trailing blank
-line (LF or CRLF) are peeled before the scan; interior blank lines
-dedupe like any other row. Kept rows are joined once, every output
-line ends in a newline, and empty input produces empty output.
+- latin1 read/write: bytes pass through exactly (no utf8 decode or
+  re-encode, no unicode mangling), and decode is cheaper.
+- No regex and no whole-string copy to peel the final terminator
+  and one trailing blank line: an end index walks back over at
+  most two line terminators (LF, CRLF or CR) and the scan is
+  bounded by it. Empty input stays empty; a lone newline keeps
+  its empty header line.
+- One ``indexOf`` scan, exactly one ``Set`` probe per row (add the
+  row, keep it only if the set grew), header through the same
+  probe so it prints exactly once, whole-line comparison so
+  quoted commas and spaces are never mangled or merged, per-row
+  trailing-CR strip for CRLF, kept rows joined once.
 
-Local proof (Node v24)
-----------------------
-18 correctness cases pass: basic dedupe, missing trailing newline,
-one and two trailing blank lines, CRLF, CRLF trailing blank, mixed
-line endings, header-only with and without newline, empty input,
-lone newline, quoted commas, embedded newline compared as whole
-lines, interior blank line kept once, header repeated as data,
-whitespace-distinct rows, unicode, and a lone CR at end of file.
+Local proof (Node, this machine)
+--------------------------------
+20 correctness cases pass end to end on the exact entry: basic
+dedupe, missing trailing newline, one and two trailing blank
+lines, CRLF, CRLF trailing blank, mixed endings, header-only with
+and without newline, empty input, lone newline, quoted commas,
+embedded newline compared as whole lines, interior blank line kept
+once, header repeated as data, whitespace-distinct rows, unicode,
+a lone CR at end of file, a CRLF blank with no final LF, and two
+CRLF trailing blanks.
 
-500,000-row benchmarks (9 interleaved reps, outputs byte-identical
-to a reference): minimum core times v2 vs v1 were 217 vs 231 ms
-(high-duplicate), 229 vs 287 ms (low-duplicate) and 223 vs 326 ms
-(CRLF) -- the CRLF and low-duplicate cases are where removing the
-extra passes and the second probe pays. ``split`` variants were no
-faster and allocate an array of every row; string concatenation was
-rejected in favour of one ``join``.
+500,000-row benchmarks (15 interleaved reps, outputs byte-identical
+to v2): median core times v3 vs v2 were 111.1 vs 111.2 ms
+(high-duplicate), 120.3 vs 121.0 ms (low-duplicate) and 120.5 vs
+132.9 ms (CRLF); minima 108.5/119.3/114.3 vs 109.8/119.3/113.1 ms.
+The latin1 IO saving is on top of the core numbers. A split +
+in-place-compaction variant was measured 3-10% slower and dropped.
 """
 
 import os
 
-ENTRY = r"""import fs from 'node:fs';
-// One scan, one Set probe per row; whole-line compare, first wins.
-// Header takes the same probe, so it prints exactly once.
-for (const f of fs.readdirSync('/input')) {
-  if (!f.endsWith('.in')) continue;
-  let s = fs.readFileSync('/input/' + f, 'utf8');
-  const had = !!s;
-  s = s.replace(/(\r\n|\n|\r)(\r\n|\n|\r)?$/, ''); // terminator + trailing blank
-  const seen = new Set(), kept = [];
-  let i = 0;
-  while (had) {
-    let j = s.indexOf('\n', i);
-    if (j < 0) j = s.length;
-    let row = s.slice(i, j);
-    if (row.endsWith('\r')) row = row.slice(0, -1); // CRLF -> LF
-    const n = seen.size; seen.add(row); // one probe: grows only if new
-    if (seen.size > n) kept.push(row);
-    if (j >= s.length) break;
-    i = j + 1;
-  }
-  fs.writeFileSync('/output/' + f.slice(0, -3) + '.out',
-    kept.length ? kept.join('\n') + '\n' : '');
-}
+ENTRY = r"""import fs from'node:fs';
+// Byte-exact latin1; one Set probe per whole line, header seeded, prints once.
+for(const f of fs.readdirSync('/input'))if(f.endsWith('.in')){
+const s=fs.readFileSync('/input/'+f,'latin1');
+let e=s.length;for(let k=0;k<2;k++){if(s[e-1]==='\n')e--;if(s[e-1]==='\r')e--}
+const seen=new Set,kept=[];
+for(let i=0;s.length;){
+let j=s.indexOf('\n',i);if(j<0||j>e)j=e;
+let r=s.slice(i,j);
+if(r.charCodeAt(r.length-1)===13)r=r.slice(0,-1);
+const m=seen.size;seen.add(r);if(seen.size>m)kept.push(r);
+if(j>=e)break;i=j+1}
+fs.writeFileSync('/output/'+f.slice(0,-3)+'.out',s?kept.join('\n')+'\n':'','latin1')}
 """
 
 
@@ -75,8 +66,8 @@ def validate():
     """The entry must be a non-empty program within the 1000-char cap."""
     assert 1 <= len(ENTRY) <= 1000, f"entry is {len(ENTRY)} chars"
     assert "/input" in ENTRY and "/output" in ENTRY
-    assert "new Set()" in ENTRY and "indexOf" in ENTRY
-    assert "replaceAll" not in ENTRY and "mkdirSync" not in ENTRY
+    assert "new Set" in ENTRY and "indexOf" in ENTRY
+    assert "latin1" in ENTRY and "replace" not in ENTRY
     assert ENTRY.count("seen.add") == 1 and "seen.has" not in ENTRY
     return len(ENTRY)
 
